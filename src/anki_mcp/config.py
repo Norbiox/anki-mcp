@@ -11,6 +11,15 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, "").strip() or default
 
 
+def _backup_hour() -> int | None:
+    value = _env("BACKUP_HOUR", "1").lower()
+    if value == "off":
+        return None
+    if not value.isdigit() or int(value) > 23:
+        raise SystemExit("BACKUP_HOUR is an hour from 0 to 23, or off")
+    return int(value)
+
+
 def normalize_user(name: str) -> str:
     """AnkiWeb usernames are email addresses: compare them trimmed and lowercased."""
     return name.strip().lower()
@@ -27,6 +36,8 @@ class Settings:
     read_max_age: float = 300.0  # a read syncs first when the last sync is older than this
     write_max_age: float = 60.0  # likewise before a write; every write syncs right after too
     retry_interval: float = 120.0  # how often unsynced changes are pushed again and idle collections closed
+    backup_hour: int | None = None  # local hour from which each day's backup is made; None turns backups off
+    backup_keep: int = 3  # backups kept per user
     idle_close: float = 900.0  # a user's collection is closed after this long unused (reopened on demand)
     redirect_hosts: tuple[str, ...] = field(default=("claude.ai", "claude.com", "localhost", "127.0.0.1"))
 
@@ -46,6 +57,8 @@ class Settings:
             port=int(_env("PORT", "8840")),
             read_max_age=float(_env("READ_SYNC_MAX_AGE", "300")),
             write_max_age=float(_env("WRITE_SYNC_MAX_AGE", "60")),
+            backup_hour=_backup_hour(),
+            backup_keep=max(1, int(_env("BACKUP_KEEP", "3"))),
             idle_close=float(_env("IDLE_CLOSE_SECONDS", "900")),
             redirect_hosts=tuple(
                 h.strip()

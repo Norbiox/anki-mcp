@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from datetime import date, timedelta
 from typing import Annotated, Any, Literal
 
 from anki.cards import Card
@@ -16,6 +17,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_access_token
 from pydantic import BaseModel, Field
 
+from . import stats
 from .store import LoginLost, SyncProblem, SyncReport
 from .users import Users
 
@@ -37,6 +39,7 @@ RATINGS = {"again": CardAnswer.AGAIN, "hard": CardAnswer.HARD, "good": CardAnswe
 STYLE = re.compile(r"<style\b.*?</style>", re.DOTALL | re.IGNORECASE)
 TAG = re.compile(r"<[^>]+>")
 PREVIEW_CHARS = 80
+MAX_DAILY_RANGE = 366
 
 
 class NewNote(BaseModel):
@@ -334,6 +337,46 @@ def register(mcp: FastMCP, users: Users) -> None:
             }
 
         return await read(fn) | users.store(user).status()
+
+    @mcp.tool(annotations=READ)
+    async def review_history(
+        date_from: Annotated[date | None, Field(description="First day; 29 days before date_to when omitted")] = None,
+        date_to: Annotated[date | None, Field(description="Last day, included; today when omitted")] = None,
+        group_by: Literal["day", "week"] = "day",
+        deck: Annotated[str | None, Field(description="Deck name; its subdecks are included")] = None,
+        tag: Annotated[str | None, Field(description="Tag name; its subtags are included")] = None,
+    ) -> dict:
+        """How many answers were given and what share was correct (anything but 'again'), per day or per week starting
+        on Monday. Numbers only. Periods without reviews are left out. With a deck or tag, reviews of cards deleted
+        since are not counted."""
+
+        def fn(col: Collection) -> dict:
+            if deck:
+                _deck_id(col, deck)
+            end = date_to or stats.today(col)
+            start = date_from or end - timedelta(days=29)
+            if start > end:
+                raise ToolError("date_from is after date_to")
+            if group_by == "day" and (end - start).days >= MAX_DAILY_RANGE:
+                raise ToolError(f"at most {MAX_DAILY_RANGE} days when grouping by day; use group_by='week'")
+            return stats.review_history(col, start, end, group_by, deck, tag)
+
+        return await read(fn)
+
+    @mcp.tool(annotations=READ)
+    async def card_counts_by_tag(
+        deck: Annotated[str | None, Field(description="Deck name; its subdecks are included")] = None,
+        tag: Annotated[str | None, Field(description="Only cards with this tag or its subtags")] = None,
+    ) -> dict:
+        """How many cards are new, in learning, young, mature (interval of 21 days or more) or suspended, and how many
+        are due now, in total and for each tag. Numbers only. A card with several tags counts under each of them."""
+
+        def fn(col: Collection) -> dict:
+            if deck:
+                _deck_id(col, deck)
+            return stats.card_counts(col, deck, tag)
+
+        return await read(fn)
 
     @mcp.tool(annotations=READ)
     async def get_due_cards(

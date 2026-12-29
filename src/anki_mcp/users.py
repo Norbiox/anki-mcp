@@ -13,6 +13,7 @@ import hashlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import TypeVar
 
 from anki._backend import RustBackend
@@ -20,7 +21,7 @@ from anki.errors import SyncError, SyncErrorKind
 from anki.sync_pb2 import SyncAuth, SyncLoginRequest
 
 from .config import Settings, normalize_user
-from .store import AnkiStore, LoginLost, SyncReport
+from .store import AnkiStore, LoginLost, SyncReport, backup_path
 
 log = logging.getLogger("anki_mcp.users")
 T = TypeVar("T")
@@ -94,8 +95,9 @@ class Users:
             await self.on_login_lost(normalize_user(user))
 
     async def housekeeping(self) -> None:
-        """Push unsynced changes again and close collections nobody has used for a while."""
+        """Push unsynced changes again, make the day's backups and close collections nobody has used for a while."""
         now = time.monotonic()
+        await self._backups()
         for user, store in list(self._stores.items()):
             report = await store.retry_pending()
             if report and report.login_lost:
@@ -103,6 +105,28 @@ class Users:
             if store.idle(now):
                 del self._stores[user]
                 await store.close()
+
+    async def _backups(self) -> None:
+        now = datetime.now()
+        if self.s.backup_hour is None or now.hour < self.s.backup_hour:
+            return
+        for user in self.s.allowed_users:
+            folder = self.folder(user)
+            if not (folder / "collection.anki2").exists() or backup_path(folder, now.date()).exists():
+                continue
+            store = self.store(user)
+            if store.last_error:  # retry_pending, or a new sign-in, clears it first
+                continue
+            try:
+                report = await store.backup(now.date())
+            except Exception:
+                log.exception("backup failed for %s", user)
+                continue
+            if report.login_lost:
+                await self._lost(user)
+
+    def healthy(self) -> bool:
+        return not any(store.last_error for store in self._stores.values())
 
     async def close(self) -> None:
         for task in list(self._background):

@@ -23,6 +23,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import TypeVar
 
@@ -59,6 +60,10 @@ class SyncReport:
     login_lost: bool = False
 
 
+def backup_path(folder: Path, day: date) -> Path:
+    return folder / "backups" / f"collection-{day.isoformat()}.colpkg"
+
+
 class AnkiStore:
     def __init__(self, settings: Settings, user: str, folder: Path) -> None:
         self.s = settings
@@ -66,6 +71,7 @@ class AnkiStore:
         folder.mkdir(parents=True, exist_ok=True)
         self._path = folder / "collection.anki2"
         self._auth_path = folder / "sync.json"
+        self._folder = folder
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"anki-{folder.name[:8]}")
         self._col: Collection | None = None
         self._last_sync = 0.0  # monotonic time of the last successful sync
@@ -120,10 +126,22 @@ class AnkiStore:
         await self._call(job)
 
     async def retry_pending(self) -> SyncReport | None:
-        return await self.sync() if self.pending and self._auth_path.exists() else None
+        unsettled = self.pending or self.last_error
+        return await self.sync() if unsettled and self._auth_path.exists() else None
+
+    async def backup(self, day: date) -> SyncReport:
+        """Sync, then export the collection as that day's .colpkg, which any Anki app can import. No media."""
+
+        def job() -> SyncReport:
+            report = self._sync_now()
+            if report.ok:
+                self._export(backup_path(self._folder, day))
+            return report
+
+        return await self._call(job)
 
     def idle(self, now: float) -> bool:
-        return not self.pending and now - self.last_used > self.s.idle_close
+        return not self.pending and not self.last_error and now - self.last_used > self.s.idle_close
 
     async def close(self) -> None:
         def job() -> None:
@@ -151,6 +169,19 @@ class AnkiStore:
         if self._col is None:
             self._col = Collection(str(self._path))
         return self._col
+
+    def _export(self, path: Path) -> None:
+        path.parent.mkdir(exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        col = self._open()
+        try:
+            col.export_collection_package(str(tmp), include_media=False, legacy=False)  # closes the collection
+        finally:
+            self._col = None
+        tmp.replace(path)
+        for old in sorted(path.parent.glob("collection-*.colpkg"))[: -self.s.backup_keep]:
+            old.unlink()
+        log.info("backup written for %s: %s", self.user, path.name)
 
     def _maybe_sync(self, max_age: float, *, required: bool) -> SyncReport:
         if not self.pending and time.monotonic() - self._last_sync < max_age:

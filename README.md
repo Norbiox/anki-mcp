@@ -1,5 +1,9 @@
 # anki-mcp
 
+> Fork of [rahimnathwani/anki-mcp](https://github.com/rahimnathwani/anki-mcp). It adds two statistics tools
+> (`review_history`, `card_counts_by_tag`), daily `.colpkg` backups, a `/healthz` that reports failed syncs, and an
+> image in GHCR.
+
 A remote MCP server for Anki that syncs with AnkiWeb, so you can use your flashcards from claude.ai (or any MCP
 client) without Anki running on your computer.
 
@@ -33,6 +37,7 @@ graph TB
 | Group | Tools |
 |---|---|
 | **Browse** | `list_decks`, `list_note_types`, `list_tags`, `search_notes` (Anki search syntax, short previews), `get_notes` (full fields), `collection_stats` |
+| **Statistics** | `review_history` (answers and share correct per day or week, by deck and tag), `card_counts_by_tag` (new, learning, young, mature, suspended and due) |
 | **Edit** | `add_notes` (batch, skips duplicates), `update_notes`, `change_tags`, `create_deck`, `rename_deck`, `move_notes` |
 | **Study** | `get_due_cards`, `show_answer`, `answer_card` (a real review: goes into Anki's history and scheduling; returns the next card) |
 | **Schedule** | `set_suspended`, `set_due_date`, `forget_cards` (needs `confirm`) |
@@ -93,7 +98,8 @@ You need a server with Docker or Podman, a domain name, and a reverse proxy with
    - **From your machine**: `ANKI_VPS=root@your-server deploy/push.sh`. It copies the repo to `/srv/anki-mcp/app`
      (data in `/srv/anki-mcp/data`), installs a Caddy site into `/etc/caddy/conf.d/` if the host's Caddy imports that
      folder (validated, then reloaded), and starts the container with `podman compose` or `docker compose`.
-4. **Check**: `curl https://<host>/healthz` returns `{"ok":true}`.
+4. **Check**: `curl https://<host>/healthz` returns `{"ok":true}`. It answers 503 and `{"ok":false}` while a user's last
+   sync has failed or AnkiWeb no longer accepts their sign-in. A failed sync is retried every 2 minutes.
 5. **Connect** (each user): in claude.ai, Settings → Connectors → Add custom connector → `https://<host>/mcp` →
    Connect, then sign in with AnkiWeb.
 
@@ -101,11 +107,15 @@ The server listens on 127.0.0.1 only, with host networking; only the proxy faces
 in, edit `ALLOWED_USERS` and restart.
 
 **Settings** (all optional, in `.env`): `READ_SYNC_MAX_AGE` (300), `WRITE_SYNC_MAX_AGE` (60), `IDLE_CLOSE_SECONDS`
-(900), `OAUTH_REDIRECT_HOSTS`, `PORT` (8840), and `ANKI_SYNC_ENDPOINT` to use a
+(900), `BACKUP_HOUR` (1, or `off`), `BACKUP_KEEP` (3), `TZ` (UTC), `OAUTH_REDIRECT_HOSTS`, `PORT` (8840), and `ANKI_SYNC_ENDPOINT` to use a
 [self-hosted Anki sync server](https://docs.ankiweb.net/sync-server.html) instead of AnkiWeb.
 
-**Backups**: each `data/users/*/collection.anki2` is a full copy of that user's collection; AnkiWeb and their devices
-hold it too.
+**Time zone**: set `TZ` to yours. Anki's days, and so what is due today and the days in `review_history`, follow it.
+
+**Backups**: once a day, from `BACKUP_HOUR` on, the server syncs each collection and exports it to
+`data/users/*/backups/collection-YYYY-MM-DD.colpkg`. Copy these files elsewhere. To restore, import one in any Anki app
+(it replaces the collection there) and sync with **Upload to AnkiWeb**. They hold review history but no media and no
+sign-in keys. If the sync fails, no backup is written that day until it works again, so a missing file is a signal.
 
 ## Caveats
 
