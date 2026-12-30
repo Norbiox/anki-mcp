@@ -64,7 +64,9 @@ def build(settings: Settings) -> tuple[FastMCP, Users, AnkiWebOAuthProvider]:
 
     @mcp.custom_route("/healthz", methods=["GET"])
     async def healthz(_request: Request):
-        return JSONResponse({"ok": True})
+        # Public, so no details: collection_stats and the log have them.
+        ok = users.healthy()
+        return JSONResponse({"ok": ok}, status_code=200 if ok else 503)
 
     return mcp, users, auth
 
